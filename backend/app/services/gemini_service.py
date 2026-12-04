@@ -1,0 +1,276 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+GEMINI_MODEL = "gemini-2.5-flash"
+
+
+class GeminiRedFlag(BaseModel):
+    title: str
+    description: str
+    severity: Literal["high", "medium", "low"]
+
+
+class GeminiSafetySignal(BaseModel):
+    title: str
+    description: str
+
+
+class GeminiAnalysisOutput(BaseModel):
+    summary: str
+    company_name: str
+    red_flags: list[GeminiRedFlag] = Field(default_factory=list)
+    safety_signals: list[GeminiSafetySignal] = Field(default_factory=list)
+
+
+def get_gemini_api_key() -> str | None:
+    raw = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not raw or raw == "your_gemini_api_key_here":
+        return None
+    return raw
+
+
+def is_gemini_configured() -> bool:
+    return get_gemini_api_key() is not None
+
+
+def _build_client():
+    api_key = get_gemini_api_key()
+    if not api_key:
+        return None
+    from google import genai
+
+    return genai.Client(api_key=api_key)
+
+
+def extract_company_name_local(raw_text: str) -> str:
+    pt_match = re.search(r"\b(PT\.?\s+[A-Z][A-Za-z0-9&.\s]{2,42}?)(?=\s*\(|\s*[-,:]|\n|$)", raw_text)
+    if pt_match:
+        return pt_match.group(1).strip().rstrip(".,")
+
+    cv_match = re.search(r"\b(CV\.?\s+[A-Z][A-Za-z0-9&.\s]{2,36}?)(?=\s*\(|\s*[-,:]|\n|$)", raw_text)
+    if cv_match:
+        return cv_match.group(1).strip().rstrip(".,")
+
+    return "Tidak tercantum"
+
+
+def build_local_fallback_analysis(text: str, ml_result: dict[str, Any], reason: str) -> dict[str, Any]:
+    lower = text.lower()
+    company_name = extract_company_name_local(text)
+    ml_prob = int(ml_result.get("ml_probability", 0))
+    red_flags: list[dict[str, str]] = []
+    safety_signals: list[dict[str, str]] = []
+
+    has_fee_trap = bool(
+        re.search(
+            r"(biaya|transfer|deposit|reimburse|tiket|travel|akomodasi|seragam|materai|uang jaminan|kartu anggota|mcu|medical check)",
+            lower,
+        )
+    ) and not bool(re.search(r"(tidak dipungut biaya|tanpa biaya apa pun|gratis tanpa pungutan|tidak memungut biaya)", lower))
+
+    if has_fee_trap:
+        red_flags.append(
+            {
+                "title": "Meminta biaya atau skema reimburse mencurigakan",
+                "description": "Teks menyebut pungutan administrasi, seragam, deposit, tes kesehatan, atau tiket travel. Perusahaan resmi tidak membebankan biaya di awal.",
+                "severity": "high",
+            }
+        )
+
+    has_free_email = bool(re.search(r"@(gmail|yahoo|ymail|hotmail|outlook)\.com", lower))
+    claims_big_corp = bool(
+        re.search(r"(pt\.?\s|bumn|pertamina|freeport|bank|mandiri|bri|bca|telkom|pln|angkasa pura|kai)", lower)
+    )
+
+    if has_free_email and claims_big_corp:
+        red_flags.append(
+            {
+                "title": "Domain email gratisan mengatasnamakan perusahaan besar",
+                "description": "Kontak lamaran memakai Gmail atau Yahoo meski membawa nama instansi besar atau BUMN.",
+                "severity": "high",
+            }
+        )
+    elif has_free_email:
+        red_flags.append(
+            {
+                "title": "Menggunakan email pribadi tanpa domain perusahaan",
+                "description": "Periksa situs resmi perusahaan terlebih dahulu sebelum mengirim CV ke alamat email pribadi.",
+                "severity": "medium",
+            }
+        )
+
+    if re.search(r"(foto ktp|kartu keluarga|\bkk\b|swafoto|selfie ktp|pin|rekening aktif|otp)", lower):
+        red_flags.append(
+            {
+                "title": "Meminta data identitas sensitif di tahap awal",
+                "description": "Permintaan foto KTP, KK, swafoto KTP, atau data rekening saat melamar berisiko disalahgunakan.",
+                "severity": "high",
+            }
+        )
+
+    if re.search(r"(tanpa pengalaman|langsung kerja|tanpa tes|15 menit|komisi harian|langsung cair)", lower):
+        red_flags.append(
+            {
+                "title": "Janji kerja instan atau komisi tinggi tanpa seleksi wajar",
+                "description": "Tawaran tidak mencantumkan tahapan seleksi yang proporsional dengan posisi dan gaji yang dijanjikan.",
+                "severity": "medium",
+            }
+        )
+
+    if re.search(r"(hari ini pukul|kuota terbatas|segera konfirmasi|batas waktu hari ini|wajib hari ini)", lower):
+        red_flags.append(
+            {
+                "title": "Tekanan waktu singkat agar pelamar terburu-buru",
+                "description": "Tenggat konfirmasi mendadak sering digunakan agar pelamar tidak sempat memverifikasi lowongan.",
+                "severity": "medium",
+            }
+        )
+
+    has_wa_only = bool(re.search(r"(whatsapp|wa\.me|\b08\d{2})", lower)) and not bool(
+        re.search(r"(https?://|karir\.|careers\.|linkedin\.com)", lower)
+    )
+    if has_wa_only:
+        red_flags.append(
+            {
+                "title": "Kontak pendaftaran hanya nomor WhatsApp pribadi",
+                "description": "Tidak tersedia tautan portal karir resmi atau domain perusahaan yang bisa dicek langsung.",
+                "severity": "medium",
+            }
+        )
+
+    if ml_prob >= 70:
+        summary = (
+            f"Model Naive Bayes mendeteksi skor risiko tinggi ({ml_prob}/100) dengan pola yang kuat mengarah pada lowongan palsu. "
+            "Jangan mentransfer dana atau mengirim dokumen identitas sensitif sebelum mengecek langsung kanal resmi perusahaan."
+        )
+    elif ml_prob >= 40:
+        summary = (
+            f"Model Naive Bayes mencatat skor risiko sedang ({ml_prob}/100) sehingga info lowongan ini perlu diverifikasi lebih lanjut. "
+            "Pastikan alamat kantor, situs resmi, dan keabsahan kontak perekrut sebelum mengirim lamaran."
+        )
+    else:
+        summary = (
+            f"Model Naive Bayes menilai teks ini berisiko rendah ({ml_prob}/100) tanpa pola pungutan biaya atau phishing data yang menonjol. "
+            "Tetap periksa ulang tautan pendaftaran resmi perusahaan sebelum mengirim CV."
+        )
+        safety_signals = [
+            {
+                "title": "Tidak ditemukan pola pungutan biaya di awal",
+                "description": "Teks tidak memuat permintaan transfer administrasi, seragam, deposit, maupun tiket travel.",
+            },
+            {
+                "title": "Tidak meminta data sensitif berlebihan",
+                "description": "Lowongan fokus pada lamaran kerja wajar tanpa meminta foto KTP, KK, atau PIN rekening.",
+            },
+        ]
+        if re.search(r"(https?://|karir\.|careers\.|@[a-z0-9-]+\.(co\.id|id|ac\.id))", lower) and not has_free_email:
+            safety_signals.append(
+                {
+                    "title": "Mencantumkan kanal domain resmi",
+                    "description": "Terdapat alamat email domain instansi atau tautan portal karir khusus.",
+                }
+            )
+
+    return {
+        "summary": summary,
+        "company_name": company_name,
+        "red_flags": red_flags,
+        "safety_signals": safety_signals,
+        "gemini_used": False,
+        "fallback_reason": reason,
+    }
+
+
+def extract_text_from_image(image_bytes: bytes, mime_type: str) -> tuple[str | None, bool, str | None]:
+    client = _build_client()
+    if client is None:
+        return (
+            None,
+            False,
+            "GEMINI_API_KEY belum dikonfigurasi di backend/.env sehingga OCR poster gambar belum aktif.",
+        )
+
+    try:
+        from google.genai import types
+
+        response = client.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=[
+                types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                (
+                    "Ekstrak seluruh teks lowongan kerja dari gambar poster atau tangkapan layar chat ini secara akurat apa adanya. "
+                    "Sertakan nama perusahaan, posisi, gaji, syarat, email, tautan, nomor telepon/WhatsApp, dan catatan biaya jika ada. "
+                    "Tulis hasil ekstraksi teks saja tanpa komentar pembuka atau penutup."
+                ),
+            ],
+        )
+        extracted = (response.text or "").strip()
+        if not extracted:
+            return None, True, "Teks pada gambar tidak terbaca. Coba unggah screenshot yang lebih jelas."
+        return extracted, True, None
+    except Exception as exc:
+        return None, False, f"Gagal menjalankan OCR Gemini: {type(exc).__name__}"
+
+
+def analyze_with_gemini(text: str, ml_result: dict[str, Any]) -> dict[str, Any]:
+    client = _build_client()
+    if client is None:
+        return build_local_fallback_analysis(
+            text,
+            ml_result,
+            reason="GEMINI_API_KEY belum diatur di backend/.env",
+        )
+
+    prompt = f"""Kamu adalah analis keamanan lowongan kerja Indonesia untuk membantu mahasiswa dan fresh graduate.
+Analisis teks lowongan berikut bersama hasil model klasifikasi Multinomial Naive Bayes.
+
+Hasil model ML:
+- Probabilitas penipuan: {ml_result['ml_probability']}/100
+- Label ML: {ml_result['ml_label']}
+- Kata kunci paling berpengaruh: {', '.join(ml_result.get('top_keywords', [])) or 'tidak ada'}
+
+Teks lowongan:
+\"\"\"{text}\"\"\"
+
+Aturan output:
+1. summary: 2 sampai 3 kalimat bahasa Indonesia yang santai, jelas, langsung ke inti, tanpa karakter em dash.
+2. company_name: nama perusahaan/instansi yang terdeteksi dari teks, atau "Tidak tercantum" jika tidak disebutkan.
+3. red_flags: daftar kejanggalan spesifik pada teks dengan severity "high", "medium", atau "low". Kosongkan jika loker benar-benar wajar dan aman.
+4. safety_signals: daftar poin positif yang menunjukkan kewajaran loker jika memang ada (misalnya bebas biaya, domain email korporat, syarat jelas).
+"""
+
+    try:
+        from google.genai import types
+
+        response = client.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=GeminiAnalysisOutput,
+                temperature=0.2,
+            ),
+        )
+        raw_json = (response.text or "").strip()
+        parsed = json.loads(raw_json)
+        validated = GeminiAnalysisOutput.model_validate(parsed)
+        return {
+            "summary": validated.summary.replace("—", ", "),
+            "company_name": validated.company_name.strip() or "Tidak tercantum",
+            "red_flags": [item.model_dump() for item in validated.red_flags],
+            "safety_signals": [item.model_dump() for item in validated.safety_signals],
+            "gemini_used": True,
+            "fallback_reason": None,
+        }
+    except Exception as exc:
+        return build_local_fallback_analysis(
+            text,
+            ml_result,
+            reason=f"Layanan Gemini tidak tersedia ({type(exc).__name__})",
+        )

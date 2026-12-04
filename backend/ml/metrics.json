@@ -1,0 +1,25 @@
+{
+  "algorithm": "TF-IDF + Multinomial Naive Bayes",
+  "dataset_size": 120,
+  "train_size": 96,
+  "test_size": 24,
+  "class_distribution": {
+    "aman": 60,
+    "penipuan": 60
+  },
+  "accuracy": 1.0,
+  "precision": 1.0,
+  "recall": 1.0,
+  "f1_score": 1.0,
+  "confusion_matrix": [
+    [
+      12,
+      0
+    ],
+    [
+      0,
+      12
+    ]
+  ],
+  "trained_at": "2026-12-04T09:51:05.630877+00:00"
+}
