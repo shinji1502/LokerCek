@@ -53,7 +53,7 @@ class GeminiAnalysisOutput(BaseModel):
 
 
 def get_gemini_api_key() -> str | None:
-    raw = (os.getenv("GEMINI_API_KEY") or "").strip()
+    raw = os.getenv("GEMINI_API_KEY", "").strip()
     if not raw or raw == "your_gemini_api_key_here":
         return None
     return raw
@@ -111,25 +111,42 @@ def extract_company_name_local(raw_text: str) -> str:
     return "Tidak tercantum"
 
 
-def build_local_fallback_analysis(text: str, ml_result: dict[str, Any], reason: str) -> dict[str, Any]:
+def calibrate_risk_score(ml_probability: int, red_flags: list[dict[str, Any]]) -> int:
+    """Combine Naive Bayes score with detected red flags so high-risk scams are never scored safe."""
+    high_count = sum(1 for item in red_flags if str(item.get("severity", "")).lower() == "high")
+    medium_count = sum(1 for item in red_flags if str(item.get("severity", "")).lower() in {"medium", "low"})
+
+    score = max(0, min(100, int(ml_probability)))
+    if high_count >= 1:
+        floor_score = min(96, 75 + (high_count - 1) * 7 + medium_count * 4)
+        score = max(score, floor_score)
+    elif medium_count >= 1:
+        floor_score = min(68, 45 + (medium_count - 1) * 6)
+        score = max(score, floor_score)
+    return score
+
+
+def detect_local_red_flags(text: str) -> list[dict[str, str]]:
     lower = text.lower()
-    company_name = extract_company_name_local(text)
-    ml_prob = int(ml_result.get("ml_probability", 0))
     red_flags: list[dict[str, str]] = []
-    safety_signals: list[dict[str, str]] = []
 
     has_fee_trap = bool(
         re.search(
-            r"(biaya|transfer|deposit|reimburse|tiket|travel|akomodasi|seragam|materai|uang jaminan|kartu anggota|mcu|medical check)",
+            r"(biaya|transfer|deposit|reimburse|tiket|travel|akomodasi|seragam|materai|uang jaminan|kartu anggota|mcu|medical check|bayar|pelunasan|registrasi|administrasi\s+rp|rp\.?\s*\d[\d.,]*\s*(rb|ribu)?.*(seragam|admin|daftar|tiket|jaminan))",
             lower,
         )
-    ) and not bool(re.search(r"(tidak dipungut biaya|tanpa biaya apa pun|gratis tanpa pungutan|tidak memungut biaya)", lower))
+    ) and not bool(
+        re.search(
+            r"(tidak dipungut biaya|tanpa biaya apa pun|gratis tanpa pungutan|tidak memungut biaya|bebas biaya)",
+            lower,
+        )
+    )
 
     if has_fee_trap:
         red_flags.append(
             {
-                "title": "Meminta biaya atau skema reimburse mencurigakan",
-                "description": "Teks menyebut pungutan administrasi, seragam, deposit, tes kesehatan, atau tiket travel. Perusahaan resmi tidak membebankan biaya di awal.",
+                "title": "Meminta biaya atau transfer di awal",
+                "description": "Teks menyebut pungutan biaya administrasi, seragam, deposit, tes kesehatan, atau tiket travel. Perusahaan resmi tidak membebankan biaya kepada pelamar.",
                 "severity": "high",
             }
         )
@@ -183,7 +200,7 @@ def build_local_fallback_analysis(text: str, ml_result: dict[str, Any], reason: 
             }
         )
 
-    has_wa_only = bool(re.search(r"(whatsapp|wa\.me|\b08\d{2})", lower)) and not bool(
+    has_wa_only = bool(re.search(r"(whatsapp|\bwa\b|wa\.me|\b08\d{2})", lower)) and not bool(
         re.search(r"(https?://|karir\.|careers\.|linkedin\.com)", lower)
     )
     if has_wa_only:
@@ -195,19 +212,32 @@ def build_local_fallback_analysis(text: str, ml_result: dict[str, Any], reason: 
             }
         )
 
-    if ml_prob >= 70:
+    return red_flags
+
+
+def build_local_fallback_analysis(text: str, ml_result: dict[str, Any], reason: str) -> dict[str, Any]:
+    lower = text.lower()
+    company_name = extract_company_name_local(text)
+    ml_prob = int(ml_result.get("ml_probability", 0))
+    red_flags = detect_local_red_flags(text)
+    safety_signals: list[dict[str, str]] = []
+    has_free_email = bool(re.search(r"@(gmail|yahoo|ymail|hotmail|outlook)\.com", lower))
+
+    calibrated_score = calibrate_risk_score(ml_prob, red_flags)
+
+    if calibrated_score >= 70:
         summary = (
-            f"Model Naive Bayes mendeteksi skor risiko tinggi ({ml_prob}/100) dengan pola yang kuat mengarah pada lowongan palsu. "
-            "Jangan mentransfer dana atau mengirim dokumen identitas sensitif sebelum mengecek langsung kanal resmi perusahaan."
+            f"Sistem mendeteksi risiko tinggi ({calibrated_score}/100) karena ditemukan red flag serius yang mengarah pada penipuan lowongan kerja. "
+            "Jangan mentransfer uang atau mengirim dokumen identitas sensitif sebelum memverifikasi langsung melalui kanal resmi perusahaan."
         )
-    elif ml_prob >= 40:
+    elif calibrated_score >= 40:
         summary = (
-            f"Model Naive Bayes mencatat skor risiko sedang ({ml_prob}/100) sehingga info lowongan ini perlu diverifikasi lebih lanjut. "
-            "Pastikan alamat kantor, situs resmi, dan keabsahan kontak perekrut sebelum mengirim lamaran."
+            f"Lowongan ini memiliki tingkat risiko sedang ({calibrated_score}/100) dengan beberapa detail yang perlu kamu waspadai. "
+            "Pastikan alamat lokasi, situs resmi, dan keabsahan kontak perekrut sebelum mengirim CV."
         )
     else:
         summary = (
-            f"Model Naive Bayes menilai teks ini berisiko rendah ({ml_prob}/100) tanpa pola pungutan biaya atau phishing data yang menonjol. "
+            f"Teks ini dinilai berisiko rendah ({calibrated_score}/100) tanpa pola pungutan biaya atau permintaan data sensitif yang menonjol. "
             "Tetap periksa ulang tautan pendaftaran resmi perusahaan sebelum mengirim CV."
         )
         safety_signals = [
@@ -318,9 +348,9 @@ Teks lowongan:
 \"\"\"{text}\"\"\"
 
 Aturan output:
-1. summary: 2 sampai 3 kalimat bahasa Indonesia yang santai, jelas, langsung ke inti, tanpa karakter em dash.
+1. summary: 2 sampai 3 kalimat bahasa Indonesia yang santai, jelas, langsung ke inti, tanpa karakter em dash. Jika ada permintaan biaya, transfer, deposit, reimburse, atau data KTP/rekening, peringatkan dengan tegas bahwa lowongan ini berindikasi penipuan meskipun skor awal ML rendah.
 2. company_name: nama perusahaan/instansi yang terdeteksi dari teks, atau "Tidak tercantum" jika tidak disebutkan.
-3. red_flags: daftar kejanggalan spesifik pada teks dengan severity "high", "medium", atau "low". Kosongkan jika loker benar-benar wajar dan aman.
+3. red_flags: daftar kejanggalan spesifik pada teks dengan severity "high" (pungutan biaya, transfer, deposit, reimburse, phishing KTP/KK/rekening, email gratisan atas nama perusahaan besar), "medium" (kontak WA pribadi saja, gaji tidak wajar, tekanan waktu), atau "low". Kosongkan hanya jika loker benar-benar wajar dan aman.
 4. safety_signals: daftar poin positif yang menunjukkan kewajaran loker jika memang ada (misalnya bebas biaya, domain email korporat, syarat jelas).
 """
 

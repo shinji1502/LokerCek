@@ -118,6 +118,17 @@ export function ResultPanel({ result, isSavedToHistory, onReportClick }: ResultP
     result.googleMapsUrl ??
     `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(result.companyName)}`;
 
+  const hasRedFlags = result.flags.some((flag) => flag.severity !== 'Positif');
+  const hasHighRedFlag = result.flags.some((flag) => flag.severity === 'Tinggi');
+  const summaryLooksContradictory =
+    hasHighRedFlag &&
+    /(berisiko rendah|terlihat aman|tidak ditemukan indikasi|pola pungutan biaya.*tidak)/i.test(
+      result.summary
+    );
+  const displaySummary = summaryLooksContradictory
+    ? 'Ditemukan indikasi penipuan tingkat tinggi pada teks lowongan ini. Jangan mentransfer uang atau mengirim data pribadi sensitif sebelum memverifikasi langsung melalui kanal resmi perusahaan.'
+    : result.summary;
+
   return (
     <section
       aria-label="Hasil analisis lowongan"
@@ -184,12 +195,12 @@ export function ResultPanel({ result, isSavedToHistory, onReportClick }: ResultP
 
       <div className="mt-5">
         <h3 className="text-sm font-semibold text-ink">Ringkasan Analisis</h3>
-        <p className="mt-1.5 text-sm leading-relaxed text-ink-secondary">{result.summary}</p>
+        <p className="mt-1.5 text-sm leading-relaxed text-ink-secondary">{displaySummary}</p>
       </div>
 
       <div className="mt-5">
         <h3 className="text-sm font-semibold text-ink">
-          {result.status === 'safe' ? 'Indikator Keamanan yang Ditemukan' : 'Daftar Red Flag Spesifik'}
+          {hasRedFlags ? 'Indikasi Mencurigakan (Red Flag)' : 'Indikator Keamanan yang Ditemukan'}
         </h3>
         <ul className="mt-2.5 space-y-2.5">
           {result.flags.map((flag) => {

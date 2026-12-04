@@ -24,7 +24,9 @@ from app.schemas import (
 from app.services.gemini_service import (
     GEMINI_MODEL,
     analyze_with_gemini,
+    calibrate_risk_score,
     detect_and_normalize_image_mime,
+    detect_local_red_flags,
     extract_text_from_image,
     is_gemini_configured,
 )
@@ -196,7 +198,21 @@ async def analyze_loker(
     ml_result = ml_service.predict_loker(combined_text)
     analysis = analyze_with_gemini(combined_text, ml_result)
 
-    risk_score = int(ml_result["ml_probability"])
+    combined_red_flags = list(analysis.get("red_flags") or [])
+    local_red_flags = detect_local_red_flags(combined_text)
+
+    # Merge any high-severity local red flags if Gemini omitted them
+    has_high_already = any(str(item.get("severity", "")).lower() == "high" for item in combined_red_flags)
+    if not has_high_already:
+        for local_flag in local_red_flags:
+            if local_flag["severity"] == "high":
+                combined_red_flags.insert(0, local_flag)
+    elif not combined_red_flags and local_red_flags:
+        combined_red_flags = local_red_flags
+
+    analysis["red_flags"] = combined_red_flags
+
+    risk_score = calibrate_risk_score(int(ml_result["ml_probability"]), combined_red_flags)
     status, status_label = _map_status(risk_score)
     company_name = analysis.get("company_name") or "Tidak tercantum"
 
@@ -212,6 +228,15 @@ async def analyze_loker(
         source_note = "Model Naive Bayes + Analisis Aturan Lokal (Gemini AI tidak aktif)"
 
     flags = _map_flags(analysis, status)
+    summary_text = str(analysis.get("summary", "")).replace("—", ", ")
+    if status == "scam" and any(
+        phrase in summary_text.lower()
+        for phrase in ("berisiko rendah", "terlihat aman", "aman untuk dilamar", "tidak ditemukan indikasi")
+    ):
+        summary_text = (
+            f"Teks lowongan ini menunjukkan indikasi penipuan tingkat tinggi (skor risiko {risk_score}/100). "
+            "Hindari mentransfer biaya apa pun atau mengirim data pribadi sensitif sebelum memverifikasi langsung melalui kanal resmi perusahaan."
+        )
 
     return AnalyzeResultSchema(
         id=f"scan-{int(time.time() * 1000)}",
@@ -220,7 +245,7 @@ async def analyze_loker(
         status=status,
         statusLabel=status_label,
         sourceNote=source_note,
-        summary=str(analysis.get("summary", "")).replace("—", ", "),
+        summary=summary_text,
         flags=flags,
         snippet=_build_snippet(combined_text),
         inputMode="image" if input_mode == "image" else "text",

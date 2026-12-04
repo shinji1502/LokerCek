@@ -11,6 +11,8 @@ import {
 } from '../lib/supabase';
 import type { AuthUser } from '../types/loker';
 
+const OAUTH_LOADING_TIMEOUT_MS = 8000;
+
 interface AuthPromptState {
   open: boolean;
   reason: string;
@@ -68,7 +70,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     open: false,
     reason: '',
   });
+
   const pendingActionRef = useRef<(() => void) | undefined>(undefined);
+  const oauthInFlightRef = useRef(false);
+  const handlingCallbackRef = useRef(false);
+  const oauthTimeoutRef = useRef<number | null>(null);
+  const resumeCheckTimerRef = useRef<number | null>(null);
+
+  const clearOAuthTimers = useCallback(() => {
+    if (oauthTimeoutRef.current !== null) {
+      window.clearTimeout(oauthTimeoutRef.current);
+      oauthTimeoutRef.current = null;
+    }
+    if (resumeCheckTimerRef.current !== null) {
+      window.clearTimeout(resumeCheckTimerRef.current);
+      resumeCheckTimerRef.current = null;
+    }
+  }, []);
+
+  const resetOAuthLoading = useCallback(() => {
+    clearOAuthTimers();
+    oauthInFlightRef.current = false;
+    setIsAuthLoading(false);
+  }, [clearOAuthTimers]);
 
   const runPendingAction = useCallback(() => {
     const pending = pendingActionRef.current;
@@ -77,6 +101,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       pending();
     }
   }, []);
+
+  const handleAppReturnedToForeground = useCallback(() => {
+    if (!oauthInFlightRef.current || handlingCallbackRef.current) return;
+
+    if (resumeCheckTimerRef.current !== null) {
+      window.clearTimeout(resumeCheckTimerRef.current);
+    }
+
+    // Brief grace window so a genuine deep-link callback can arrive before resetting
+    resumeCheckTimerRef.current = window.setTimeout(() => {
+      resumeCheckTimerRef.current = null;
+      if (!oauthInFlightRef.current || handlingCallbackRef.current) return;
+
+      if (!supabase) {
+        resetOAuthLoading();
+        return;
+      }
+
+      void supabase.auth
+        .getSession()
+        .then(({ data }) => {
+          const mapped = mapSupabaseUser(data.session?.user ?? null);
+          if (mapped) {
+            setUser(mapped);
+            setAuthError(null);
+            setAuthPrompt({ open: false, reason: '' });
+            runPendingAction();
+          }
+        })
+        .finally(() => {
+          if (!handlingCallbackRef.current) {
+            resetOAuthLoading();
+          }
+        });
+    }, 450);
+  }, [resetOAuthLoading, runPendingAction]);
 
   useEffect(() => {
     if (!supabase) {
@@ -108,7 +168,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!isMounted) return;
       const mapped = mapSupabaseUser(session?.user ?? null);
       setUser(mapped);
-      setIsAuthLoading(false);
+      resetOAuthLoading();
       if (mapped) {
         setAuthError(null);
         setAuthPrompt({ open: false, reason: '' });
@@ -118,9 +178,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     return () => {
       isMounted = false;
+      clearOAuthTimers();
       subscription.unsubscribe();
     };
-  }, [runPendingAction]);
+  }, [clearOAuthTimers, resetOAuthLoading, runPendingAction]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        handleAppReturnedToForeground();
+      }
+    };
+
+    const onWindowFocus = () => {
+      handleAppReturnedToForeground();
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onWindowFocus);
+
+    const stateListenerPromise = Capacitor.isNativePlatform()
+      ? CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+          if (isActive) {
+            handleAppReturnedToForeground();
+          }
+        })
+      : null;
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onWindowFocus);
+      if (stateListenerPromise) {
+        void stateListenerPromise.then((handle) => handle.remove());
+      }
+    };
+  }, [handleAppReturnedToForeground]);
 
   useEffect(() => {
     if (!supabase || !Capacitor.isNativePlatform()) return;
@@ -128,6 +220,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const client = supabase;
     const listenerPromise = CapacitorApp.addListener('appUrlOpen', async ({ url }) => {
       if (!url.startsWith(CAPACITOR_REDIRECT_URL)) return;
+
+      handlingCallbackRef.current = true;
+      clearOAuthTimers();
 
       try {
         const parsed = new URL(url);
@@ -154,13 +249,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } catch {
         setAuthError('Tautan callback login tidak valid.');
+      } finally {
+        handlingCallbackRef.current = false;
+        resetOAuthLoading();
       }
     });
 
     return () => {
       void listenerPromise.then((handle) => handle.remove());
     };
-  }, []);
+  }, [clearOAuthTimers, resetOAuthLoading]);
 
   const loginWithGoogle = useCallback(async () => {
     setAuthError(null);
@@ -172,27 +270,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    clearOAuthTimers();
+    oauthInFlightRef.current = true;
     setIsAuthLoading(true);
+
+    oauthTimeoutRef.current = window.setTimeout(() => {
+      if (oauthInFlightRef.current && !handlingCallbackRef.current) {
+        resetOAuthLoading();
+      }
+    }, OAUTH_LOADING_TIMEOUT_MS);
+
     const redirectTo = Capacitor.isNativePlatform()
       ? CAPACITOR_REDIRECT_URL
       : window.location.origin;
 
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo,
-      },
-    });
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo,
+        },
+      });
 
-    if (error) {
-      setIsAuthLoading(false);
-      setAuthError(`Login Google gagal dimulai: ${error.message}`);
+      if (error) {
+        resetOAuthLoading();
+        setAuthError(`Login Google gagal dimulai: ${error.message}`);
+      }
+    } catch (err) {
+      resetOAuthLoading();
+      setAuthError(
+        err instanceof Error
+          ? `Login Google gagal dimulai: ${err.message}`
+          : 'Login Google gagal dimulai.'
+      );
     }
-  }, []);
+  }, [clearOAuthTimers, resetOAuthLoading]);
 
   const logout = useCallback(async () => {
     setAuthError(null);
     pendingActionRef.current = undefined;
+    resetOAuthLoading();
     if (!supabase) {
       setUser(null);
       return;
@@ -203,7 +320,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     setUser(null);
-  }, []);
+  }, [resetOAuthLoading]);
 
   const requestAuth = useCallback((reason: string, onSuccess?: () => void) => {
     setAuthError(null);
