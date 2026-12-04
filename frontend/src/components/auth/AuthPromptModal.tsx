@@ -1,9 +1,9 @@
 import { useId } from 'react';
-import { ShieldCheck, X } from 'lucide-react';
+import { AlertCircle, ShieldCheck, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
 export function AuthPromptModal() {
-  const { authPrompt, isAuthLoading, loginWithGoogle, closeAuthPrompt } = useAuth();
+  const { authPrompt, authError, isAuthLoading, loginWithGoogle, closeAuthPrompt } = useAuth();
   const titleId = useId();
 
   if (!authPrompt.open) return null;
@@ -47,6 +47,16 @@ export function AuthPromptModal() {
         </div>
 
         <p className="mt-3 text-sm leading-relaxed text-ink-secondary">{authPrompt.reason}</p>
+
+        {authError ? (
+          <div
+            role="alert"
+            className="mt-3 flex items-start gap-2 rounded-lg border border-scam-border bg-scam-bg px-3 py-2.5 text-xs text-scam-text"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{authError}</span>
+          </div>
+        ) : null}
 
         <div className="mt-5 flex flex-col gap-2">
           <button

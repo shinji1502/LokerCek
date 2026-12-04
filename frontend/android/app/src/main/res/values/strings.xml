@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">LokerCek</string>
+    <string name="title_activity_main">LokerCek</string>
+    <string name="package_name">com.lokercek.app</string>
+    <string name="custom_url_scheme">com.lokercek.app</string>
+</resources>

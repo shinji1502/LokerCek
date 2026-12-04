@@ -41,6 +41,7 @@ export interface AnalyzeResult {
 
 export interface CommunityReport {
   id: string;
+  userId?: string | null;
   companyName: string;
   platform: PlatformSource;
   riskScore: number;
@@ -63,11 +64,14 @@ export interface ScanHistoryItem {
   savedAt: string;
 }
 
-export interface MockUser {
+export interface AuthUser {
   id: string;
   name: string;
   email: string;
   initials: string;
+  avatarUrl?: string;
 }
+
+export type MockUser = AuthUser;
 
 export type AppTab = 'check' | 'reports' | 'history';

@@ -7,8 +7,10 @@ interface ReportsPageProps {
   reports: CommunityReport[];
   isLoading: boolean;
   loadError: string | null;
+  currentUserId?: string | null;
   onRetryLoad: () => void;
   onOpenReportModal: () => void;
+  onDeleteReport?: (reportId: string) => Promise<void>;
 }
 
 const FILTER_OPTIONS: ('Semua' | PlatformSource)[] = [
@@ -23,8 +25,10 @@ export function ReportsPage({
   reports,
   isLoading,
   loadError,
+  currentUserId,
   onRetryLoad,
   onOpenReportModal,
+  onDeleteReport,
 }: ReportsPageProps) {
   const [query, setQuery] = useState('');
   const [selectedPlatform, setSelectedPlatform] = useState<'Semua' | PlatformSource>('Semua');
@@ -192,7 +196,12 @@ export function ReportsPage({
           </p>
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {filteredReports.map((report) => (
-              <ReportCard key={report.id} report={report} />
+              <ReportCard
+                key={report.id}
+                report={report}
+                currentUserId={currentUserId}
+                onDeleteReport={onDeleteReport}
+              />
             ))}
           </div>
         </div>

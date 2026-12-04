@@ -1,8 +1,11 @@
-import { ExternalLink, ShieldAlert } from 'lucide-react';
+import { useState } from 'react';
+import { ExternalLink, ShieldAlert, Trash2 } from 'lucide-react';
 import type { CommunityReport, PlatformSource } from '../../types/loker';
 
 interface ReportCardProps {
   report: CommunityReport;
+  currentUserId?: string | null;
+  onDeleteReport?: (reportId: string) => Promise<void>;
 }
 
 function getPlatformBadgeClass(platform: PlatformSource): string {
@@ -18,10 +21,26 @@ function getPlatformBadgeClass(platform: PlatformSource): string {
   }
 }
 
-export function ReportCard({ report }: ReportCardProps) {
+export function ReportCard({ report, currentUserId, onDeleteReport }: ReportCardProps) {
+  const [isDeleting, setIsDeleting] = useState(false);
+
   const googleUrl = `https://www.google.com/search?q=${encodeURIComponent(
     `${report.companyName} penipuan lowongan`
   )}`;
+
+  const canDelete = Boolean(
+    currentUserId && report.userId && report.userId === currentUserId && onDeleteReport
+  );
+
+  const handleDelete = async () => {
+    if (!onDeleteReport || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      await onDeleteReport(report.id);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   return (
     <article className="flex flex-col justify-between rounded-xl border border-border bg-surface p-4 sm:p-5">
@@ -56,15 +75,29 @@ export function ReportCard({ report }: ReportCardProps) {
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
         <span className="text-xs text-ink-muted">{report.reporterTag}</span>
-        <a
-          href={googleUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-2 text-xs font-semibold text-brand transition-colors hover:bg-brand-soft"
-        >
-          <span>Cek di Google</span>
-          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-        </a>
+        <div className="flex items-center gap-1">
+          {canDelete ? (
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={() => void handleDelete()}
+              aria-label={`Hapus laporan ${report.companyName}`}
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-md px-2 text-xs font-semibold text-scam-text transition-colors hover:bg-scam-bg disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isDeleting ? 'Menghapus...' : 'Hapus'}</span>
+            </button>
+          ) : null}
+          <a
+            href={googleUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-2 text-xs font-semibold text-brand transition-colors hover:bg-brand-soft"
+          >
+            <span>Cek di Google</span>
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
+        </div>
       </div>
     </article>
   );

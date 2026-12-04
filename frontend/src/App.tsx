@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import { AuthPromptModal } from './components/auth/AuthPromptModal';
 import { BottomNav } from './components/layout/BottomNav';
 import { Navbar } from './components/layout/Navbar';
@@ -10,13 +10,14 @@ import { CheckPage } from './pages/CheckPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { ReportsPage } from './pages/ReportsPage';
 import {
-  clearUserHistory,
-  deleteUserHistoryItem,
+  clearUserScanHistory,
+  deleteCommunityReport,
+  deleteScanHistoryItem,
   fetchCommunityReports,
-  loadUserHistory,
-  saveUserHistoryItem,
+  fetchUserHistory,
+  saveScanHistory,
   submitCommunityReport,
-} from './services/mockApi';
+} from './services/supabaseService';
 import type {
   AnalyzeResult,
   AppTab,
@@ -26,7 +27,7 @@ import type {
 } from './types/loker';
 
 function LokerCekShell() {
-  const { user, requestAuth } = useAuth();
+  const { user, authError, clearAuthError, requestAuth } = useAuth();
   const [activeTab, setActiveTab] = useState<AppTab>('check');
 
   const [reports, setReports] = useState<CommunityReport[]>([]);
@@ -34,10 +35,12 @@ function LokerCekShell() {
   const [reportsError, setReportsError] = useState<string | null>(null);
 
   const [history, setHistory] = useState<ScanHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [reportDraft, setReportDraft] = useState<ReportDraft | null>(null);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
 
   const loadReports = useCallback(async () => {
     setReportsLoading(true);
@@ -45,35 +48,65 @@ function LokerCekShell() {
     try {
       const data = await fetchCommunityReports();
       setReports(data);
-    } catch {
-      setReportsError('Tidak dapat mengambil data laporan saat ini.');
+    } catch (error) {
+      setReportsError(
+        error instanceof Error ? error.message : 'Tidak dapat mengambil data laporan saat ini.'
+      );
     } finally {
       setReportsLoading(false);
     }
   }, []);
+
+  const loadHistory = useCallback(async () => {
+    if (!user) {
+      setHistory([]);
+      setHistoryError(null);
+      setHistoryLoading(false);
+      return;
+    }
+
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const items = await fetchUserHistory(user.id);
+      setHistory(items);
+    } catch (error) {
+      setHistoryError(
+        error instanceof Error ? error.message : 'Gagal memuat riwayat pengecekan dari Supabase.'
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [user]);
 
   useEffect(() => {
     void loadReports();
   }, [loadReports]);
 
   useEffect(() => {
-    if (!user) {
-      setHistory([]);
-      return;
-    }
-    setHistory(loadUserHistory(user.id));
-  }, [user]);
+    void loadHistory();
+  }, [loadHistory]);
 
   useEffect(() => {
-    if (!toastMessage) return;
-    const timer = window.setTimeout(() => setToastMessage(null), 4200);
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4500);
     return () => window.clearTimeout(timer);
-  }, [toastMessage]);
+  }, [toast]);
 
-  const handleResultReady = (result: AnalyzeResult) => {
+  const handleResultReady = async (result: AnalyzeResult) => {
     if (!user) return;
-    const updated = saveUserHistoryItem(user.id, result);
-    setHistory(updated);
+    try {
+      const saved = await saveScanHistory(user.id, result);
+      setHistory((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
+    } catch (error) {
+      setToast({
+        kind: 'error',
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Hasil analisis berhasil dibuat, tetapi gagal disimpan ke riwayat.',
+      });
+    }
   };
 
   const openReportFlow = (draft: ReportDraft | null) => {
@@ -92,21 +125,63 @@ function LokerCekShell() {
   };
 
   const handleSubmitReport = async (payload: CreateReportInput) => {
-    const created = await submitCommunityReport(payload);
+    if (!user) {
+      throw new Error('Sesi login tidak ditemukan. Silakan masuk dengan Google terlebih dahulu.');
+    }
+    const created = await submitCommunityReport(payload, user);
     setReports((prev) => [created, ...prev]);
-    setToastMessage(`Laporan untuk ${created.companyName} berhasil ditambahkan ke komunitas.`);
+    setToast({
+      kind: 'success',
+      message: `Laporan untuk ${created.companyName} berhasil ditambahkan ke komunitas.`,
+    });
     setActiveTab('reports');
   };
 
-  const handleDeleteHistoryItem = (itemId: string) => {
+  const handleDeleteReport = async (reportId: string) => {
     if (!user) return;
-    setHistory(deleteUserHistoryItem(user.id, itemId));
+    try {
+      await deleteCommunityReport(reportId, user.id);
+      setReports((prev) => prev.filter((item) => item.id !== reportId));
+      setToast({
+        kind: 'success',
+        message: 'Laporan berhasil dihapus.',
+      });
+    } catch (error) {
+      setToast({
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'Gagal menghapus laporan.',
+      });
+    }
   };
 
-  const handleClearHistory = () => {
+  const handleDeleteHistoryItem = async (itemId: string) => {
     if (!user) return;
-    setHistory(clearUserHistory(user.id));
-    setToastMessage('Seluruh riwayat pengecekan berhasil dihapus.');
+    try {
+      await deleteScanHistoryItem(user.id, itemId);
+      setHistory((prev) => prev.filter((item) => item.id !== itemId));
+    } catch (error) {
+      setToast({
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'Gagal menghapus item riwayat.',
+      });
+    }
+  };
+
+  const handleClearHistory = async () => {
+    if (!user) return;
+    try {
+      await clearUserScanHistory(user.id);
+      setHistory([]);
+      setToast({
+        kind: 'success',
+        message: 'Seluruh riwayat pengecekan berhasil dihapus.',
+      });
+    } catch (error) {
+      setToast({
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'Gagal menghapus semua riwayat.',
+      });
+    }
   };
 
   return (
@@ -121,6 +196,28 @@ function LokerCekShell() {
         historyCount={user ? history.length : 0}
       />
 
+      {authError ? (
+        <div className="mx-auto mt-3 w-full max-w-6xl px-4 sm:px-6">
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-3 rounded-lg border border-scam-border bg-scam-bg px-4 py-3 text-xs text-scam-text sm:text-sm"
+          >
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{authError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={clearAuthError}
+              aria-label="Tutup pesan error login"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded hover:bg-scam-border/40"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <main
         id="main-content"
         tabIndex={-1}
@@ -129,7 +226,7 @@ function LokerCekShell() {
         {activeTab === 'check' ? (
           <CheckPage
             isLoggedIn={Boolean(user)}
-            onResultReady={handleResultReady}
+            onResultReady={(result) => void handleResultReady(result)}
             onReportFromResult={(result) =>
               openReportFlow({
                 companyName: result.companyName,
@@ -142,14 +239,19 @@ function LokerCekShell() {
             reports={reports}
             isLoading={reportsLoading}
             loadError={reportsError}
+            currentUserId={user?.id ?? null}
             onRetryLoad={() => void loadReports()}
             onOpenReportModal={() => openReportFlow(null)}
+            onDeleteReport={handleDeleteReport}
           />
         ) : (
           <HistoryPage
             history={history}
-            onDeleteItem={handleDeleteHistoryItem}
-            onClearAll={handleClearHistory}
+            isLoading={historyLoading}
+            loadError={historyError}
+            onRetryLoad={() => void loadHistory()}
+            onDeleteItem={(itemId) => void handleDeleteHistoryItem(itemId)}
+            onClearAll={() => void handleClearHistory()}
             onGoToCheck={() => setActiveTab('check')}
             onReportFromResult={(result) =>
               openReportFlow({
@@ -164,7 +266,7 @@ function LokerCekShell() {
       <footer className="hidden border-t border-border bg-paper py-5 md:block">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 text-xs text-ink-muted">
           <p>LokerCek: alat verifikasi awal lowongan kerja dan magang untuk mahasiswa &amp; fresh graduate.</p>
-          <p>Tahap 1 UI Web (Simulasi Lokal)</p>
+          <p>Web &amp; Android (ML + Gemini AI)</p>
         </div>
       </footer>
 
@@ -183,21 +285,29 @@ function LokerCekShell() {
 
       <AuthPromptModal />
 
-      {toastMessage ? (
+      {toast ? (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 left-4 right-4 z-40 mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border border-safe-border bg-safe-bg px-4 py-3 text-sm font-medium text-safe-text shadow-lg md:bottom-6 md:left-auto md:right-6"
+          className={`fixed bottom-20 left-4 right-4 z-40 mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm font-medium shadow-lg md:bottom-6 md:left-auto md:right-6 ${
+            toast.kind === 'error'
+              ? 'border-scam-border bg-scam-bg text-scam-text'
+              : 'border-safe-border bg-safe-bg text-safe-text'
+          }`}
         >
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{toastMessage}</span>
+            {toast.kind === 'error' ? (
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{toast.message}</span>
           </div>
           <button
             type="button"
-            onClick={() => setToastMessage(null)}
+            onClick={() => setToast(null)}
             aria-label="Tutup notifikasi"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-safe-border/40"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-black/5"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>

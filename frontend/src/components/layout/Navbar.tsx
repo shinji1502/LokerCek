@@ -149,7 +149,7 @@ export function Navbar({ activeTab, onSelectTab, historyCount }: NavbarProps) {
                     <p className="text-sm font-semibold text-ink">{user.name}</p>
                     <p className="truncate text-xs text-ink-muted">{user.email}</p>
                     <p className="mt-1 inline-block rounded bg-paper-soft px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary">
-                      Simulasi akun Google (Tahap 1)
+                      Akun Google terhubung
                     </p>
                   </div>
                   <button
@@ -157,7 +157,7 @@ export function Navbar({ activeTab, onSelectTab, historyCount }: NavbarProps) {
                     role="menuitem"
                     onClick={() => {
                       setMenuOpen(false);
-                      logout();
+                      void logout();
                     }}
                     className="mt-2 flex min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 text-sm font-medium text-scam-text transition-colors hover:bg-scam-bg"
                   >

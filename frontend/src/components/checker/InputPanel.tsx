@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import type { ChangeEvent, DragEvent, FormEvent, KeyboardEvent } from 'react';
 import { AlertCircle, Check, FileText, ImageUp, Trash2, Upload } from 'lucide-react';
-import { SAMPLE_SAFE_JOB, SAMPLE_SCAM_JOB } from '../../services/mockApi';
+import { SAMPLE_SAFE_JOB, SAMPLE_SCAM_JOB } from '../../constants/samples';
 import type { AnalyzeInput } from '../../types/loker';
 
 interface InputPanelProps {

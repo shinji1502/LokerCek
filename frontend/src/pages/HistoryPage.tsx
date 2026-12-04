@@ -1,22 +1,27 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowLeft,
   Clock,
   FileText,
   ImageUp,
   Lock,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { ResultPanel } from '../components/checker/ResultPanel';
+import { formatIndonesianDate } from '../constants/samples';
 import { useAuth } from '../context/AuthContext';
-import { formatIndonesianDate } from '../services/mockApi';
 import type { AnalyzeResult, ScanHistoryItem } from '../types/loker';
 
 interface HistoryPageProps {
   history: ScanHistoryItem[];
+  isLoading: boolean;
+  loadError: string | null;
+  onRetryLoad: () => void;
   onDeleteItem: (itemId: string) => void;
   onClearAll: () => void;
   onGoToCheck: () => void;
@@ -44,12 +49,15 @@ function getBadgeStyle(status: AnalyzeResult['status']) {
 
 export function HistoryPage({
   history,
+  isLoading,
+  loadError,
+  onRetryLoad,
   onDeleteItem,
   onClearAll,
   onGoToCheck,
   onReportFromResult,
 }: HistoryPageProps) {
-  const { user, isAuthLoading, loginWithGoogle } = useAuth();
+  const { user, isAuthLoading, authError, loginWithGoogle } = useAuth();
   const [selectedId, setSelectedId] = useState<string | null>(history[0]?.id ?? null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
@@ -80,6 +88,17 @@ export function HistoryPage({
         <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
           Masuk dengan akun Google agar setiap hasil cek lowongan kerja tersimpan otomatis dan mudah kamu buka lagi kapan saja.
         </p>
+
+        {authError ? (
+          <div
+            role="alert"
+            className="mt-4 flex items-start gap-2 rounded-lg border border-scam-border bg-scam-bg px-3.5 py-2.5 text-left text-xs text-scam-text"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{authError}</span>
+          </div>
+        ) : null}
+
         <button
           type="button"
           disabled={isAuthLoading}
@@ -88,6 +107,58 @@ export function HistoryPage({
         >
           {isAuthLoading ? 'Memproses login...' : 'Masuk dengan Google'}
         </button>
+      </div>
+    );
+  }
+
+  if (isLoading) {
+    return (
+      <div role="status" aria-live="polite" className="space-y-4">
+        <p className="text-sm text-ink-secondary">Memuat riwayat pengecekan dari akun...</p>
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="space-y-3 lg:col-span-5">
+            {[1, 2, 3].map((item) => (
+              <div
+                key={item}
+                aria-hidden="true"
+                className="h-32 rounded-xl border border-border bg-surface p-4"
+              >
+                <div className="h-4 w-24 rounded bg-paper-soft" />
+                <div className="mt-3 h-5 w-2/3 rounded bg-paper-soft" />
+                <div className="mt-2 h-8 w-full rounded bg-paper" />
+              </div>
+            ))}
+          </div>
+          <div
+            aria-hidden="true"
+            className="hidden h-80 rounded-xl border border-border bg-surface p-6 lg:col-span-7 lg:block"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div
+        role="alert"
+        className="mx-auto max-w-xl rounded-xl border border-scam-border bg-scam-bg p-5 text-scam-text"
+      >
+        <div className="flex items-start gap-2.5">
+          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+          <div>
+            <p className="text-sm font-semibold">Gagal memuat riwayat pengecekan</p>
+            <p className="mt-1 text-xs">{loadError}</p>
+            <button
+              type="button"
+              onClick={onRetryLoad}
+              className="mt-3 inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-scam-border bg-surface px-4 text-xs font-semibold text-scam-text hover:bg-scam-bg"
+            >
+              <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              <span>Coba Muat Ulang</span>
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
