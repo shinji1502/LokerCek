@@ -104,6 +104,16 @@ def _map_flags(analysis: dict, status: str) -> list[RedFlagItemSchema]:
     return items
 
 
+@app.get("/")
+def root() -> dict[str, str]:
+    return {
+        "service": "LokerCek API",
+        "status": "ok",
+        "health": "/api/health",
+        "docs": "/docs",
+    }
+
+
 @app.get("/api/health", response_model=HealthResponseSchema)
 def health_check() -> HealthResponseSchema:
     return HealthResponseSchema(

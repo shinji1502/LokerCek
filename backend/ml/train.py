@@ -20,6 +20,7 @@ OUTPUT_DIR = Path(__file__).resolve().parent
 MODEL_PATH = OUTPUT_DIR / "model.pkl"
 VECTORIZER_PATH = OUTPUT_DIR / "vectorizer.pkl"
 METRICS_PATH = OUTPUT_DIR / "metrics.json"
+WEIGHTS_PATH = OUTPUT_DIR / "nb_weights.json"
 
 
 def preprocess_text(text: str) -> str:
@@ -90,10 +91,22 @@ def main() -> None:
         "trained_at": datetime.now(timezone.utc).isoformat(),
     }
 
+    weights = {
+        "vocabulary": {str(term): int(idx) for term, idx in vectorizer.vocabulary_.items()},
+        "idf": [float(val) for val in vectorizer.idf_],
+        "feature_log_prob": [[float(val) for val in row] for row in model.feature_log_prob_],
+        "class_log_prior": [float(val) for val in model.class_log_prior_],
+        "classes": [int(cls) for cls in model.classes_],
+        "ngram_range": [1, 2],
+        "sublinear_tf": True,
+        "token_pattern": r"(?u)\b\w\w+\b",
+    }
+
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     joblib.dump(model, MODEL_PATH)
     joblib.dump(vectorizer, VECTORIZER_PATH)
     METRICS_PATH.write_text(json.dumps(metrics, indent=2, ensure_ascii=False), encoding="utf-8")
+    WEIGHTS_PATH.write_text(json.dumps(weights, ensure_ascii=False), encoding="utf-8")
 
     print("Training selesai.")
     print(json.dumps(metrics, indent=2, ensure_ascii=False))
