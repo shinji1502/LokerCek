@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote_plus
+
+BACKEND_ROOT = Path(__file__).resolve().parent.parent
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -24,7 +29,6 @@ from app.services.gemini_service import (
 )
 from app.services.ml_service import ml_service
 
-BACKEND_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(BACKEND_ROOT / ".env")
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -34,6 +38,7 @@ DEFAULT_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
     "http://localhost",
+    "https://localhost",
     "capacitor://localhost",
 ]
 
