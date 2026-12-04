@@ -1,13 +1,37 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+logger = logging.getLogger(__name__)
+
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+FALLBACK_GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+]
+
+SUPPORTED_GEMINI_IMAGE_MIMES = {
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "image/heic",
+    "image/heif",
+}
+
+MIME_ALIASES = {
+    "image/jpg": "image/jpeg",
+    "image/pjpeg": "image/jpeg",
+    "image/x-png": "image/png",
+}
 
 
 class GeminiRedFlag(BaseModel):
@@ -46,6 +70,33 @@ def _build_client():
     from google import genai
 
     return genai.Client(api_key=api_key)
+
+
+def _candidate_models() -> list[str]:
+    ordered = [GEMINI_MODEL, *FALLBACK_GEMINI_MODELS]
+    return list(dict.fromkeys(m.strip() for m in ordered if m and m.strip()))
+
+
+def detect_and_normalize_image_mime(image_bytes: bytes, content_type: str | None) -> str | None:
+    """Detect real image MIME type from magic bytes, falling back to normalized header."""
+    if len(image_bytes) >= 8 and image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(image_bytes) >= 3 and image_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    if len(image_bytes) >= 6 and image_bytes[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if len(image_bytes) >= 12 and image_bytes[4:8] == b"ftyp":
+        brand = image_bytes[8:12].lower()
+        if brand in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"):
+            return "image/heic"
+
+    cleaned = (content_type or "").split(";")[0].strip().lower()
+    normalized = MIME_ALIASES.get(cleaned, cleaned)
+    if normalized in SUPPORTED_GEMINI_IMAGE_MIMES:
+        return normalized
+    return None
 
 
 def extract_company_name_local(raw_text: str) -> str:
@@ -187,7 +238,7 @@ def build_local_fallback_analysis(text: str, ml_result: dict[str, Any], reason: 
     }
 
 
-def extract_text_from_image(image_bytes: bytes, mime_type: str) -> tuple[str | None, bool, str | None]:
+def extract_text_from_image(image_bytes: bytes, mime_type: str | None) -> tuple[str | None, bool, str | None]:
     client = _build_client()
     if client is None:
         return (
@@ -196,26 +247,54 @@ def extract_text_from_image(image_bytes: bytes, mime_type: str) -> tuple[str | N
             "GEMINI_API_KEY belum dikonfigurasi di backend/.env sehingga OCR poster gambar belum aktif.",
         )
 
-    try:
-        from google.genai import types
-
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=[
-                types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-                (
-                    "Ekstrak seluruh teks lowongan kerja dari gambar poster atau tangkapan layar chat ini secara akurat apa adanya. "
-                    "Sertakan nama perusahaan, posisi, gaji, syarat, email, tautan, nomor telepon/WhatsApp, dan catatan biaya jika ada. "
-                    "Tulis hasil ekstraksi teks saja tanpa komentar pembuka atau penutup."
-                ),
-            ],
+    normalized_mime = detect_and_normalize_image_mime(image_bytes, mime_type)
+    if not normalized_mime:
+        logger.warning("OCR ditolak: MIME tidak didukung (header=%r, size=%d)", mime_type, len(image_bytes))
+        return (
+            None,
+            False,
+            "Format gambar tidak dikenali. Unggah file PNG, JPEG, atau WebP yang valid.",
         )
-        extracted = (response.text or "").strip()
-        if not extracted:
-            return None, True, "Teks pada gambar tidak terbaca. Coba unggah screenshot yang lebih jelas."
-        return extracted, True, None
-    except Exception as exc:
-        return None, False, f"Gagal menjalankan OCR Gemini: {type(exc).__name__}"
+
+    from google.genai import types
+
+    ocr_prompt = (
+        "Ekstrak seluruh teks lowongan kerja dari gambar poster atau tangkapan layar chat ini secara akurat apa adanya. "
+        "Sertakan nama perusahaan, posisi, gaji, syarat, email, tautan, nomor telepon/WhatsApp, dan catatan biaya jika ada. "
+        "Tulis hasil ekstraksi teks saja tanpa komentar pembuka atau penutup."
+    )
+
+    last_error_name = "UnknownError"
+    last_error_detail = ""
+
+    for model_name in _candidate_models():
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=[
+                    types.Part.from_bytes(data=image_bytes, mime_type=normalized_mime),
+                    ocr_prompt,
+                ],
+            )
+            extracted = (response.text or "").strip()
+            if not extracted:
+                return None, True, "Teks pada gambar tidak terbaca. Coba unggah screenshot yang lebih jelas."
+            return extracted, True, None
+        except Exception as exc:
+            last_error_name = type(exc).__name__
+            last_error_detail = str(exc)
+            logger.error(
+                "Gagal OCR Gemini (model=%s, mime=%s, bytes=%d) %s: %s",
+                model_name,
+                normalized_mime,
+                len(image_bytes),
+                last_error_name,
+                last_error_detail,
+            )
+
+    short_detail = last_error_detail.splitlines()[0][:140] if last_error_detail else ""
+    suffix = f" ({short_detail})" if short_detail else ""
+    return None, False, f"Gagal menjalankan OCR Gemini: {last_error_name}{suffix}"
 
 
 def analyze_with_gemini(text: str, ml_result: dict[str, Any]) -> dict[str, Any]:
@@ -245,32 +324,37 @@ Aturan output:
 4. safety_signals: daftar poin positif yang menunjukkan kewajaran loker jika memang ada (misalnya bebas biaya, domain email korporat, syarat jelas).
 """
 
-    try:
-        from google.genai import types
+    from google.genai import types
 
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=GeminiAnalysisOutput,
-                temperature=0.2,
-            ),
-        )
-        raw_json = (response.text or "").strip()
-        parsed = json.loads(raw_json)
-        validated = GeminiAnalysisOutput.model_validate(parsed)
-        return {
-            "summary": validated.summary.replace("—", ", "),
-            "company_name": validated.company_name.strip() or "Tidak tercantum",
-            "red_flags": [item.model_dump() for item in validated.red_flags],
-            "safety_signals": [item.model_dump() for item in validated.safety_signals],
-            "gemini_used": True,
-            "fallback_reason": None,
-        }
-    except Exception as exc:
-        return build_local_fallback_analysis(
-            text,
-            ml_result,
-            reason=f"Layanan Gemini tidak tersedia ({type(exc).__name__})",
-        )
+    last_error_name = "UnknownError"
+    for model_name in _candidate_models():
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=GeminiAnalysisOutput,
+                    temperature=0.2,
+                ),
+            )
+            raw_json = (response.text or "").strip()
+            parsed = json.loads(raw_json)
+            validated = GeminiAnalysisOutput.model_validate(parsed)
+            return {
+                "summary": validated.summary.replace("—", ", "),
+                "company_name": validated.company_name.strip() or "Tidak tercantum",
+                "red_flags": [item.model_dump() for item in validated.red_flags],
+                "safety_signals": [item.model_dump() for item in validated.safety_signals],
+                "gemini_used": True,
+                "fallback_reason": None,
+            }
+        except Exception as exc:
+            last_error_name = type(exc).__name__
+            logger.error("Gagal analisis Gemini (model=%s) %s: %s", model_name, last_error_name, str(exc))
+
+    return build_local_fallback_analysis(
+        text,
+        ml_result,
+        reason=f"Layanan Gemini tidak tersedia ({last_error_name})",
+    )

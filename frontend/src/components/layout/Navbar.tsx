@@ -67,7 +67,7 @@ export function Navbar({ activeTab, onSelectTab, historyCount }: NavbarProps) {
   }, [menuOpen]);
 
   return (
-    <header className="sticky top-0 z-30 border-b border-border bg-paper">
+    <header className="safe-top sticky top-0 z-30 border-b border-border bg-paper">
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6 md:h-16">
         <button
           type="button"

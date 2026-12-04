@@ -24,6 +24,7 @@ from app.schemas import (
 from app.services.gemini_service import (
     GEMINI_MODEL,
     analyze_with_gemini,
+    detect_and_normalize_image_mime,
     extract_text_from_image,
     is_gemini_configured,
 )
@@ -158,13 +159,6 @@ async def analyze_loker(
 
     if image is not None:
         input_mode = "image"
-        content_type = (image.content_type or "").lower()
-        if content_type not in ALLOWED_IMAGE_TYPES:
-            raise HTTPException(
-                status_code=400,
-                detail="Format gambar tidak didukung. Unggah file PNG, JPG, atau WebP.",
-            )
-
         image_bytes = await image.read()
         if len(image_bytes) == 0:
             raise HTTPException(status_code=400, detail="File gambar kosong.")
@@ -174,7 +168,14 @@ async def analyze_loker(
                 detail="Ukuran gambar melebihi batas 5 MB.",
             )
 
-        extracted_text, _, ocr_error = extract_text_from_image(image_bytes, content_type)
+        normalized_mime = detect_and_normalize_image_mime(image_bytes, image.content_type)
+        if not normalized_mime:
+            raise HTTPException(
+                status_code=400,
+                detail="Format gambar tidak didukung. Unggah file PNG, JPG, atau WebP.",
+            )
+
+        extracted_text, _, ocr_error = extract_text_from_image(image_bytes, normalized_mime)
         if ocr_error:
             ocr_note = ocr_error
 
